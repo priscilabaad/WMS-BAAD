@@ -12739,7 +12739,7 @@ async function decodeFile(file){
   var url=URL.createObjectURL(file);
   try{
     var img=await new Promise(function(res,rej){var i=new Image();i.onload=function(){res(i);};i.onerror=rej;i.src=url;});
-    var sizes=[1280,800,1800,500];
+    var sizes=[1280,800,1800,2600,4000,500];
     for(var k=0;k<sizes.length;k++){
       var sc=Math.min(1,sizes[k]/Math.max(img.naturalWidth,img.naturalHeight));
       var w=Math.max(1,Math.round(img.naturalWidth*sc)),hh=Math.max(1,Math.round(img.naturalHeight*sc));
@@ -12766,36 +12766,57 @@ async function liveScan(onText,onFail){
   try{var pf=track.applyConstraints({advanced:[{focusMode:'continuous'}]});if(pf&&pf.catch)pf.catch(function(){});}catch(e){}
   var det=null;
   try{if('BarcodeDetector' in window)det=new BarcodeDetector({formats:['qr_code']});}catch(e){det=null;}
-  var video=h('video',{playsinline:true,autoplay:true,muted:true,style:'width:100%;max-height:62vh;background:#000;border-radius:12px'});
+  var video=h('video',{playsinline:true,autoplay:true,muted:true,style:'width:100%;max-height:62vh;background:#000;border-radius:12px;display:block'});
+  var mira=h('div',{style:'position:absolute;left:50%;top:50%;width:0;height:0;transform:translate(-50%,-50%);border:3px solid #2e6;border-radius:10px;pointer-events:none'});
+  var quadro=h('div',{style:'position:relative;width:100%'},video,mira);
+  function pintaMira(){var r=video.getBoundingClientRect(),vw=video.videoWidth,vh=video.videoHeight;if(!vw)return;var l=Math.min(r.width/vw,r.height/vh)*Math.min(vw,vh)*0.6/(caps.zoom?1:zooms[zi]);mira.style.width=mira.style.height=Math.round(l)+'px';}
   video.muted=true;video.srcObject=stream;
   function close(){stop=true;try{stream.getTracks().forEach(function(t){t.stop();});}catch(e){}ov.remove();}
   var caps={};try{caps=track.getCapabilities?track.getCapabilities():{};}catch(e){}
   var torchBtn=caps.torch?h('button',{class:'btn',onclick:async function(){
     torchOn=!torchOn;try{await track.applyConstraints({advanced:[{torch:torchOn}]});}catch(e){torchOn=false;}
   }},'🔦 Lanterna'):null;
+  var zi=1,zooms=[1,2,3];
+  var zoomBtn=h('button',{class:'btn',onclick:async function(){
+    zi=(zi+1)%zooms.length;var z=zooms[zi];
+    if(caps.zoom){try{await track.applyConstraints({advanced:[{zoom:Math.max(caps.zoom.min,Math.min(caps.zoom.max,z))}]});}catch(e){}}
+    zoomBtn.textContent='🔍 Zoom '+z+'x';
+  }},'🔍 Zoom 1x');
   var ov=h('div',{style:'position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.9);z-index:50;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:14px;gap:12px'},
-    video,
-    h('div',{style:'color:#fff;font-size:15px;text-align:center'},'Aponte para o QR Code e aproxime até ele ocupar boa parte da tela'),
-    h('div',{class:'row',style:'justify-content:center'},torchBtn,h('button',{class:'btn',onclick:close},'Cancelar')));
+    quadro,
+    h('div',{style:'color:#fff;font-size:15px;text-align:center'},'Coloque só UM QR dentro do quadrado verde. Etiqueta pequena: use o zoom.'),
+    h('div',{class:'row',style:'justify-content:center'},zoomBtn,torchBtn,h('button',{class:'btn',onclick:close},'Cancelar')));
   document.body.append(ov);
   video.play().catch(function(){});
   var cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true}),n=0,usarJs=!det;
-  function achou(t){close();onText(t);}
+  var ultimo='',vezes=0;
+  /* só aceita depois de duas leituras iguais seguidas */
+  function achou(t){if(t===ultimo)vezes++;else{ultimo=t;vezes=1;}if(vezes<2)return false;try{navigator.vibrate&&navigator.vibrate(80);}catch(e){}close();onText(t);return true;}
   async function passo(){
     if(stop)return;
     if(video.readyState>=2&&video.videoWidth){
-      n++;
+      n++;pintaMira();
+      var vw=video.videoWidth,vh=video.videoHeight;
+      /* recorta o centro na resolução cheia: lê etiqueta pequena e ignora QR vizinho */
+      var dig=(!caps.zoom)?zooms[zi]:1;
+      var lado=Math.round(Math.min(vw,vh)*0.6/dig);
+      var saida=Math.max(600,Math.min(1000,lado));
+      cv.width=saida;cv.height=saida;
+      cx.drawImage(video,(vw-lado)/2,(vh-lado)/2,lado,lado,0,0,saida,saida);
+      var lido=null;
       if(det&&!usarJs){
-        try{var r=await det.detect(video);if(r&&r.length&&r[0].rawValue){achou(r[0].rawValue);return;}}
+        try{var r=await det.detect(cv);if(r&&r.length){
+          var dist=function(b){var q=b.boundingBox;return q?Math.hypot(q.x+q.width/2-saida/2,q.y+q.height/2-saida/2):0;};
+          r.sort(function(a,b){return dist(a)-dist(b);});lido=r[0].rawValue;}}
         catch(e){usarJs=true;}
       }
-      if(usarJs){
-        var sc=Math.min(1,1000/video.videoWidth);cv.width=Math.round(video.videoWidth*sc);cv.height=Math.round(video.videoHeight*sc);
-        cx.drawImage(video,0,0,cv.width,cv.height);
-        var d=cx.getImageData(0,0,cv.width,cv.height);
-        var j=jsQR(d.data,cv.width,cv.height,{inversionAttempts:(n%4===0?'attemptBoth':'dontInvert')});
-        if(j&&j.data){achou(j.data);return;}
+      if(!lido&&(usarJs||n%3===0)){
+        var d=cx.getImageData(0,0,saida,saida);
+        var j=jsQR(d.data,saida,saida,{inversionAttempts:(n%4===0?'attemptBoth':'dontInvert')});
+        if(j&&j.data)lido=j.data;
       }
+      if(stop)return;
+      if(lido&&achou(lido))return;
     }
     setTimeout(passo,usarJs?150:120);
   }
@@ -12932,6 +12953,9 @@ function normData(x){
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 }
 function brDate(iso){var n=normData(iso),p=n.split('-');return p.length===3?p[2]+'/'+p[1]+'/'+p[0]:String(iso||'');}
+function soNum(x){return String(x==null?'':x).replace(/\D/g,'');}
+function soQtd(x){var t=String(x==null?'':x).replace(/[^0-9.,]/g,'');return t;}
+function matValido(x){return /^\d{4,18}$/.test(String(x||'').trim());}
 function parseEtiqueta(raw){
   raw=String(raw||'').trim();
   var out={mat:'',qtd:'',nota:'',por:''},hasKey=false;
@@ -12960,18 +12984,27 @@ async function onRecCode(raw){
     else toast('Endereço '+pe0.code+' não cadastrado','bad');
     go('rec');return;
   }
+  if(m&&!matValido(m[2].trim())){toast('Leitura errada: o material deve ter só números. Leia de novo.','bad');go('rec');return;}
   if(m){R.mat=m[2].trim();await lookupMat(R.mat);toast('Material '+R.mat,'ok');go('rec');return;}
   var e=parseEtiqueta(raw);
   if(!e.qtd&&!e.nota&&!e.por){var pe1=resolveEnd('',raw);if(pe1.known){R.end=pe1.id;toast('Endereço '+endLabel(pe1.id),'ok');go('rec');return;}}
-  if(e.mat)R.mat=e.mat;if(e.qtd)R.qtd=e.qtd;if(e.nota)R.nota=e.nota;if(e.por)R.por=e.por;
-  if(R.mat)await lookupMat(R.mat);
-  toast('Etiqueta lida','ok');go('rec');
+  var cod=String(e.mat||'').trim();
+  if(!matValido(cod)){toast('Leitura errada: o material deve ter só números. Leia de novo.','bad');go('rec');return;}
+  if(R.pendId&&R.mat&&key(R.mat)!==key(cod)){toast('Esta etiqueta é do material '+cod+', mas você está guardando o '+R.mat+'.','bad');go('rec');return;}
+  if(!R.pendId){
+    if(R.mat&&key(R.mat)!==key(cod))R.end='';
+    R.mat=cod;R.qtd=e.qtd||'';R.nota=soNum(e.nota);if(e.por)R.por=e.por;
+  }
+  await lookupMat(R.mat);
+  if(S.mat[key(R.mat)])toast('Etiqueta lida','ok');
+  else toast('Atenção: material '+R.mat+' não está na base. Confira o número na etiqueta.','bad');
+  go('rec');
 }
 function vRec(v){
   var R=F.rec,pend=!!R.pendId;
   function field(label,name,attrs,onchg){
     var i=h('input',Object.assign({type:'text',autocomplete:'off'},attrs||{}));i.value=R[name]||'';
-    i.addEventListener('input',function(){R[name]=i.value;});
+    i.addEventListener('input',function(){if(name==='mat'||name==='nota'||name==='qtd'){var l=name==='qtd'?soQtd(i.value):soNum(i.value);if(l!==i.value)i.value=l;}R[name]=i.value;});
     if(onchg)i.addEventListener('change',onchg);
     return h('div',{class:'grow'},h('label',{class:'f'},label),i);
   }
@@ -12981,10 +13014,11 @@ function vRec(v){
     scanBar(onRecCode,'ou digite / bipe a etiqueta'),
     F.recRaw?h('div',{class:'muted',style:'margin:8px 0 0;word-break:break-all'},'Lido: '+F.recRaw):null,
     h('div',{style:'height:10px'}),
-    field('Material','mat',{autocapitalize:'characters'},async function(){await lookupMat(R.mat);go('rec');}),
+    field('Material','mat',{inputmode:'numeric',pattern:'[0-9]*'},async function(){await lookupMat(R.mat);go('rec');}),
     mm&&mm.desc?h('div',{class:'muted',style:'margin:2px 0 6px'},mm.desc+(mm.un?' · '+mm.un:'')):(R.mat&&!mm?h('div',{class:'muted',style:'margin:2px 0 6px'},'Material novo — será cadastrado automaticamente.'):null),
-    h('div',{class:'row',style:'margin-top:8px'},field('Quantidade','qtd',{inputmode:'decimal'}),field('Nota fiscal','nota')),
-    h('div',{class:'row',style:'margin-top:8px'},field('Recebido por','por'),field('Data do recebimento','data',{type:'date'})),
+    h('div',{class:'row',style:'margin-top:8px'},field('Quantidade','qtd',{inputmode:'decimal'}),field('Nota fiscal','nota',{inputmode:'numeric',pattern:'[0-9]*'})),
+    h('div',{class:'row',style:'margin-top:8px'},field('Recebido por','por')),
+    h('div',{class:'muted',style:'margin-top:6px'},'A data do recebimento é gravada no dia em que guardar.'),
     h('div',{style:'height:12px'}));
   var e=S.end[R.end];
   if(R.mat&&!e){
@@ -13060,8 +13094,9 @@ async function guardarEm(x){
 async function salvarRec(guardar){
   var R=F.rec,code=R.mat.trim(),q=num(R.qtd);
   if(!code){toast('Informe o material.','bad');return;}
+  if(!matValido(code)){toast('Material deve ter só números.','bad');return;}
   if(isNaN(q)||q<=0){toast('Informe a quantidade.','bad');return;}
-  if(!R.data){toast('Informe a data do recebimento.','bad');return;}
+  R.data=today();
   if(!user){F.askName=true;go('rec');toast('Diga quem você é antes.','bad');return;}
   var endId=R.end;
   if(guardar&&!S.end[endId]){toast('Leia o QR do endereço.','bad');return;}
@@ -13090,13 +13125,13 @@ function cardFix(){
   var gu=old.status==='GUARDADO';
   function fld(label,name,attrs){
     var i=h('input',Object.assign({type:'text',autocomplete:'off'},attrs||{}));i.value=X[name]||'';
-    i.addEventListener('input',function(){X[name]=i.value;});
+    i.addEventListener('input',function(){if(name==='mat'||name==='nota'||name==='qtd'){var l=name==='qtd'?soQtd(i.value):soNum(i.value);if(l!==i.value)i.value=l;}X[name]=i.value;});
     return h('div',{class:'grow'},h('label',{class:'f'},label),i);
   }
   var c=h('div',{class:'card',style:'border:2px solid var(--pri,#0a7)'},h('h2',null,'Corrigir recebimento'),
     h('div',{class:'muted',style:'margin-bottom:8px'},'Antes: '+old.mat+' · '+fmt(old.qtd)+(gu?' · '+(old.dep?old.dep+' · ':'')+old.end:' · a guardar')),
-    fld('Material','mat',{autocapitalize:'characters'}),
-    h('div',{class:'row',style:'margin-top:8px'},fld('Quantidade','qtd',{inputmode:'decimal'}),fld('Nota fiscal','nota')),
+    fld('Material','mat',{inputmode:'numeric',pattern:'[0-9]*'}),
+    h('div',{class:'row',style:'margin-top:8px'},fld('Quantidade','qtd',{inputmode:'decimal'}),fld('Nota fiscal','nota',{inputmode:'numeric',pattern:'[0-9]*'})),
     h('div',{class:'row',style:'margin-top:8px'},fld('Recebido por','por'),fld('Data','data',{type:'date'})));
   if(gu){
     var dps=depList(),dSel=h('select',{style:'max-width:130px'});
