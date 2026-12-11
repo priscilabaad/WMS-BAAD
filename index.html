@@ -12902,7 +12902,7 @@ var FULL=lsGet('miniwms_full')==='1';
 if(/leve/.test(hashFlag))lsSet('miniwms_leve','1');
 if(/normal/.test(hashFlag))lsSet('miniwms_leve','0');
 function modoLeve(){var f=lsGet('miniwms_leve');if(f==='1')return true;if(f==='0')return false;var m=navigator.deviceMemory,c=navigator.hardwareConcurrency;return !!((m&&m<=4)||(c&&c<=4));}
-var TABS=FULL?[['rec','📦','Receber'],['mov','🔄','Endereço'],['con','🔎','Estoque'],['cad','🗂️','Cadastros'],['his','🕘','Histórico']]:[['rec','📦','Receber'],['con','🔎','Estoque']];
+var TABS=FULL?[['rec','📦','Receber'],['mov','🔄','Endereço'],['dep','🏭','Depósitos'],['cad','🗂️','Cadastros'],['his','🕘','Histórico']]:[['rec','📦','Receber'],['dep','🏭','Depósitos']];
 function drawTabs(){
   var n=document.getElementById('tabs');n.textContent='';
   TABS.forEach(function(t){n.append(h('button',{class:tab===t[0]?'on':'',onclick:function(){go(t[0]);window.scrollTo(0,0);}},h('i',null,t[1]),t[2]));});
@@ -12916,7 +12916,7 @@ function go(t){
     if(window.claude)v.append(h('div',{class:'note'},'Modo local: os dados ficam só neste aparelho. Abra pelo link compartilhado para o time usar a mesma base.'));
     else v.append(connectCard());
   }
-  ({rec:vRec,mov:vMov,con:vCon,cad:vCad,eti:vEti,his:vHis})[t](v);
+  ({rec:vRec,mov:vMov,con:vCon,dep:vDep,cad:vCad,eti:vEti,his:vHis})[t](v);
 }
 function connectCard(){
   var u=h('input',{type:'url',placeholder:'URL do Apps Script (termina em /exec)',value:lsGet('miniwms_url')||''});
@@ -13387,7 +13387,7 @@ async function onConCode(raw){
   if(p.amb){toast('Este endereço existe em mais de um depósito. Escolha o depósito lá em cima.','bad');return;}
   if(p.known){F.selType=p.type;F.selId=p.id;F.q='';if(p.type==='mat')await lookupMat(p.code,true);}
   else{F.selType='';F.selId='';F.q=p.code;toast('Código '+p.code+' não cadastrado','bad');}
-  go('con');
+  go(tab==='dep'?'dep':'con');
 }
 function vCon(v){
   var qi=h('input',{type:'search',placeholder:'Buscar material ou endereço…',value:F.q});
@@ -13445,6 +13445,285 @@ function vCon(v){
   }
   F.onSrv=drawRes;
   drawRes();
+}
+
+/* ---------- DEPÓSITOS: endereços do SAP (toda semana) e conferência app x SAP ---------- */
+var DV={modo:'conf',conf:null,confBusy:false,confErr:'',cargas:null,cgBusy:false,alerta:7,carga:null,res:''};
+function srvGet(q){return fetch(ST+(ST.indexOf('?')>=0?'&':'?')+q+'&key='+encodeURIComponent(sheetKey()),{redirect:'follow'}).then(function(r){return r.json();}).then(function(j){if(!j.ok)throw new Error(j.error||'Erro no servidor');return j;});}
+function diasDesde(ts){return Math.floor((Date.now()-(ts||0))/86400000);}
+function dataBr(ts){try{return new Date(ts).toLocaleDateString('pt-BR');}catch(e){return '';}}
+function vDep(v){
+  v.append(h('div',{class:'seg'},[['conf','Conferir'],['carga','Atualizar SAP'],['con','Consultar']].map(function(t){return h('button',{class:DV.modo===t[0]?'on':'',onclick:function(){DV.modo=t[0];go('dep');}},t[1]);})));
+  if(DV.modo==='con'){vCon(v);return;}
+  if(modo!=='sheet'){v.append(h('div',{class:'card muted'},'Esta parte só funciona conectada à planilha.'));return;}
+  if(DV.modo==='carga'){vCarga(v);return;}
+  vConf(v);
+}
+function listaCargas(cg,alerta){
+  var ds=Object.keys(cg||{});
+  depList().forEach(function(d){if(ds.indexOf(d)<0)ds.push(d);});
+  ds.sort(function(a,b){return a.localeCompare(b,'pt-BR',{numeric:true});});
+  if(!ds.length)return h('div',{class:'muted'},'Nenhum depósito ainda.');
+  return h('div',{class:'list'},ds.map(function(d){
+    var x=cg&&cg[d],velho=!x||diasDesde(x.exportTs||x.ts)>alerta;
+    return h('div',null,h('div',{class:'m'},h('b',null,'Depósito '+d),h('small',null,x?('SAP de '+dataBr(x.exportTs||x.ts)+' · '+x.n+' materiais'):'ainda não enviado')),
+      h('span',{class:'tag '+(velho?'pend':'in')},velho?'ATUALIZAR':'EM DIA'));
+  }));
+}
+/* ----- conferência ----- */
+function carregaConf(){
+  if(DV.confBusy)return;
+  DV.confBusy=true;DV.confErr='';
+  srvGet('action=conferencia').then(function(j){DV.conf=j;DV.cargas=j.cargas;DV.alerta=j.alerta||7;})
+    .catch(function(e){DV.confErr=errMsg(e);})
+    .then(function(){DV.confBusy=false;if(tab==='dep')refresh();});
+}
+function vConf(v){
+  var d=DV.conf;
+  if(!d&&!DV.confBusy&&!DV.confErr)carregaConf();
+  var cd=curDep(),itens=d?d.itens.filter(function(x){return !cd||x.dep===cd;}):[];
+  var top=h('div',{class:'card'},h('h2',null,'Conferência: app x SAP'),
+    h('p',{class:'muted',style:'margin-top:0'},'Material guardado fora do endereço do SAP, em 2 endereços ou em outro depósito. Confira no físico, junte tudo num lugar só e toque em onde ficou.'));
+  if(d){
+    var cg=d.cargas||{},ks=Object.keys(cg).sort(function(a,b){return a.localeCompare(b,'pt-BR',{numeric:true});});
+    if(!ks.length)top.append(h('div',{style:'color:var(--warn);font-weight:600;margin-bottom:8px'},'⚠️ Ainda não há exportação do SAP. Envie em "Atualizar SAP".'));
+    else{
+      var velhos=ks.filter(function(k){return diasDesde(cg[k].exportTs||cg[k].ts)>DV.alerta;});
+      top.append(h('div',{class:'muted',style:'margin-bottom:8px'},'SAP de: '+ks.map(function(k){return k+' ('+dataBr(cg[k].exportTs||cg[k].ts)+')';}).join(' · ')));
+      if(velhos.length)top.append(h('div',{style:'color:var(--warn);font-weight:600;margin-bottom:8px'},'⚠️ Exportação com mais de '+DV.alerta+' dias: '+velhos.join(', ')+'. Atualize em "Atualizar SAP".'));
+    }
+  }
+  top.append(h('div',{class:'row'},
+    h('button',{class:'btn',disabled:DV.confBusy,onclick:function(){DV.conf=null;DV.confErr='';carregaConf();go('dep');}},DV.confBusy?'Carregando…':'🔄 Atualizar lista'),
+    itens.length?h('button',{class:'btn',onclick:function(){baixaConf(itens);}},'⬇️ Baixar (CSV)'):null));
+  v.append(top);
+  if(DV.confErr){v.append(h('div',{class:'card',style:'color:var(--bad);font-weight:600'},'Não consegui carregar: '+DV.confErr));return;}
+  if(!d){v.append(h('div',{class:'card muted'},'Carregando a conferência…'));return;}
+  if(!itens.length){v.append(h('div',{class:'card muted'},'✔ Nada para conferir'+(cd?' no depósito '+cd:'')+'.'));return;}
+  v.append(h('div',{class:'muted',style:'margin:0 4px 8px'},itens.length+' material(is) para conferir'+(cd?' no depósito '+cd:'')+(d.total>d.itens.length?' (de '+d.total+')':'')+'.'));
+  itens.slice(0,150).forEach(function(it){v.append(cardConf(it));});
+  if(itens.length>150)v.append(h('div',{class:'card muted'},'Mostrando 150 de '+itens.length+'. Baixe o CSV ou escolha um depósito lá em cima.'));
+}
+function cardConf(it){
+  var c=h('div',{class:'card'});
+  c.append(h('div',null,h('b',{style:'font-size:17px'},it.mat),h('span',{class:'muted'},' · Depósito '+it.dep)));
+  if(it.desc)c.append(h('div',{class:'muted'},it.desc));
+  it.motivos.forEach(function(m){c.append(h('div',{style:'color:var(--warn);font-weight:600;margin-top:6px'},'⚠️ '+m));});
+  c.append(h('div',{style:'margin-top:6px'},'SAP: ',h('b',null,it.sap===null?'não está neste depósito':(it.sap||'sem endereço')),
+    it.para&&it.para.sap!=='OK'?h('span',{class:'muted'},' · pendente para a macro: '+it.para.end):null));
+  if(it.recs.length)c.append(h('div',{class:'list',style:'margin:6px 0'},it.recs.map(function(r){
+    return h('div',null,h('div',{class:'m'},h('b',null,'App: '+r.end),h('small',null,fmt(r.qtd)+' · '+dt(r.ts)+' · '+(r.por||'?')+(r.nota?' · NF '+r.nota:''))));})));
+  c.append(h('div',{class:'muted',style:'margin:8px 0 6px'},'Depois de conferir no físico, onde o material ficou?'));
+  c.append(h('div',{class:'row'},it.opcoes.map(function(o){
+    return h('button',{class:'btn'+(o.origem==='SAP'?' primary':''),disabled:!!DV.res,onclick:function(){resolverConf(it,o);}},
+      'Ficar em '+(o.dep!==it.dep?o.dep+' · ':'')+o.end+(o.origem==='SAP'?' (SAP)':''));})));
+  return c;
+}
+async function resolverConf(it,o){
+  if(!user){F.askName=true;go('dep');toast('Diga quem você é antes.','bad');return;}
+  var muda=o.dep===it.dep&&stdEnd(o.end)!==stdEnd(it.sap||'');
+  if(!confirm('Confirma que TODO o material '+it.mat+' ficou em '+o.dep+' · '+o.end+'?'+(muda?'\n\nEsse endereço vai para a planilha como PENDENTE e a macro troca no SAP.':'')))return;
+  DV.res=it.id;go('dep');
+  try{
+    var r=await api({action:'resolver',id:it.id,mat:it.mat,dep:it.dep,depEsc:o.dep,end:o.end,por:user});
+    if(DV.conf)DV.conf.itens=DV.conf.itens.filter(function(x){return x.id!==it.id;});
+    toast(r.pendente?'✔ Conferido. Rode a macro para trocar no SAP.':'✔ Conferido.','ok');
+    lookupMat(it.mat,true);
+  }catch(e){toast(errMsg(e),'bad');}
+  DV.res='';go('dep');
+}
+function baixaConf(itens){
+  var rows=[['Material','Descrição','Depósito','O que conferir','Endereço no SAP','Guardado pelo app (endereço · qtd · data · quem)']];
+  itens.forEach(function(it){rows.push([it.mat,it.desc||'',it.dep,it.motivos.join(' | '),it.sap===null?'não está neste depósito':(it.sap||'sem endereço'),
+    it.recs.map(function(r){return r.end+' · '+fmt(r.qtd)+' · '+dt(r.ts)+' · '+(r.por||'');}).join(' | ')]);});
+  saveFile('conferencia_SAP_'+today()+'.csv',csv(rows));
+}
+/* ----- atualização semanal (arquivo do SAP) ----- */
+function vCarga(v){
+  var C=DV.carga;
+  if(!DV.cargas&&!DV.cgBusy){DV.cgBusy=true;srvGet('action=cargas').then(function(j){DV.cargas=j.cargas;DV.alerta=j.alerta||7;}).catch(function(){DV.cargas={};}).then(function(){DV.cgBusy=false;if(tab==='dep')refresh();});}
+  var inp=h('input',{type:'file',multiple:true,accept:'.xls,.xlsx,.txt,.csv,.tsv,.htm,.html,.mht,.mhtml',class:'hidden'});
+  inp.addEventListener('change',function(){var fs=[].slice.call(inp.files||[]);inp.value='';if(fs.length)lerArquivosSap(fs);});
+  var c=h('div',{class:'card'},h('h2',null,'Atualizar endereços do SAP'),
+    h('p',{class:'muted',style:'margin-top:0'},'Toda semana: no SAP rode a ZAFAB007 com os depósitos, exporte como Planilha eletrônica e escolha o arquivo aqui. Pode ser um arquivo por depósito ou todos juntos.'),
+    h('label',{class:'btn primary big'+(C&&(C.lendo||C.enviando)?' hidden':'')},'📂 Escolher arquivo(s) do SAP',inp));
+  if(C&&C.lendo)c.append(h('div',{class:'muted',style:'margin-top:8px'},'Lendo o arquivo…'));
+  if(C&&C.erro)c.append(h('div',{style:'color:var(--bad);font-weight:600;margin-top:8px;white-space:pre-line'},C.erro));
+  if(C&&C.rows&&!C.res){
+    var pd={};C.rows.forEach(function(x){var d=x.dep||C.depManual||'?';var o=pd[d]||(pd[d]={n:0,sem:0});o.n++;if(!x.end)o.sem++;});
+    c.append(h('div',{style:'margin-top:10px'},h('b',null,C.rows.length+' materiais'),h('span',{class:'muted'},' · '+C.nomes.join(', '))));
+    if(C.semDep){
+      var ds=depList(),sel=h('select',null,h('option',{value:''},'Escolha o depósito'),ds.map(function(d){return h('option',{value:d},'Depósito '+d);}));
+      sel.value=C.depManual||'';sel.addEventListener('change',function(){C.depManual=sel.value;go('dep');});
+      c.append(h('div',{style:'margin-top:8px'},h('div',{style:'color:var(--warn);font-weight:600;margin-bottom:4px'},'O arquivo não tem a coluna Depósito. De qual depósito ele é?'),sel));
+    }
+    c.append(h('div',{class:'list',style:'margin-top:8px'},Object.keys(pd).sort().map(function(d){return h('div',null,h('div',{class:'m'},h('b',null,'Depósito '+d),h('small',null,pd[d].n+' materiais'+(pd[d].sem?' · '+pd[d].sem+' sem endereço':''))));})));
+    C.avisos.forEach(function(a){c.append(h('div',{class:'muted',style:'margin-top:4px'},a));});
+    if(C.enviando)c.append(h('div',{style:'margin-top:10px;font-weight:600'},C.prog||'Enviando…'));
+    else{
+      c.append(h('button',{class:'btn primary big',style:'margin-top:10px',disabled:C.semDep&&!C.depManual,onclick:enviarCarga},'⬆️ Enviar para a planilha'));
+      c.append(h('button',{class:'btn big ghost',style:'margin-top:8px',onclick:function(){DV.carga=null;go('dep');}},'Cancelar'));
+    }
+  }
+  if(C&&C.res){
+    var R=C.res;
+    c.append(h('div',{style:'margin-top:10px;color:var(--ok);font-weight:700'},'✔ Planilha atualizada com o SAP'));
+    c.append(h('div',{class:'list',style:'margin-top:6px'},Object.keys(R.deps).sort().map(function(d){var x=R.deps[d];
+      return h('div',null,h('div',{class:'m'},h('b',null,'Depósito '+d+' · '+x.n+' materiais'),
+        h('small',null,[x.mudou?'mudaram no SAP desde a última exportação: '+x.mudou:'',x.corrigidos?'endereços da planilha corrigidos pelo SAP: '+x.corrigidos:'',x.preservados?'trocas do app esperando a macro (mantidas): '+x.preservados:'',x.sem?'sem endereço no SAP: '+x.sem:''].filter(Boolean).join(' · ')||'nenhuma diferença')));})));
+    if(R.totalMudancas)c.append(h('button',{class:'btn',style:'margin-top:8px',onclick:function(){
+      saveFile('planilha_corrigida_pelo_SAP_'+today()+'.csv',csv([['Material','Depósito','Planilha tinha','SAP tem']].concat(R.mudancas.map(function(m){return [m.mat,m.dep,m.antes,m.sap];}))));}},'⬇️ Lista do que foi corrigido (CSV)'));
+    c.append(h('button',{class:'btn primary big',style:'margin-top:10px',onclick:function(){DV.modo='conf';DV.conf=null;DV.confErr='';DV.carga=null;go('dep');}},'Ver conferência'));
+  }
+  v.append(c);
+  v.append(h('div',{class:'card'},h('h2',null,'Última exportação por depósito'),DV.cargas?listaCargas(DV.cargas,DV.alerta):h('div',{class:'muted'},'Carregando…')));
+}
+async function enviarCarga(){
+  var C=DV.carga;if(!C||!C.rows||C.enviando)return;
+  if(!user){F.askName=true;go('dep');toast('Diga quem você é antes.','bad');return;}
+  C.enviando=true;C.erro='';C.prog='Preparando…';go('dep');
+  try{
+    var rows=C.rows.map(function(x){return [x.mat,x.dep||C.depManual,x.end,x.desc||''];});
+    var ini=await api({action:'cargaIni',exportTs:C.exportTs,por:user});
+    var N=2000,partes=Math.ceil(rows.length/N);
+    for(var i=0;i<partes;i++){C.prog='Enviando parte '+(i+1)+' de '+partes+'…';go('dep');await api({action:'cargaParte',cid:ini.cid,rows:rows.slice(i*N,(i+1)*N)});}
+    C.prog='Atualizando a planilha (pode levar 1 minuto)…';go('dep');
+    C.res=await api({action:'cargaFim',cid:ini.cid});
+    DV.conf=null;DV.cargas=null;
+    toast('✔ Endereços do SAP atualizados','ok');
+  }catch(e){C.erro='Não terminou: '+errMsg(e)+'\nEscolha o arquivo e envie de novo.';}
+  C.enviando=false;go('dep');
+}
+async function lerArquivosSap(fs){
+  DV.carga={lendo:true};go('dep');
+  var C={rows:null,nomes:[],avisos:[],semDep:false,depManual:'',exportTs:0};
+  try{
+    var mapa={},ign=0,rep=0;
+    for(var i=0;i<fs.length;i++){
+      var f=fs[i],r=extraiSap(await tabelaDoArquivo(await f.arrayBuffer()),f.name);
+      C.nomes.push(f.name);
+      var lm=f.lastModified||Date.now();if(!C.exportTs||lm<C.exportTs)C.exportTs=lm;
+      if(r.semDep)C.semDep=true;
+      ign+=r.ign;
+      r.rows.forEach(function(x){var k=key(x.mat)+'~'+key(x.dep),o=mapa[k];if(o&&o.end&&x.end&&o.end!==x.end)rep++;if(!o||!o.end)mapa[k]=x;});
+    }
+    C.rows=Object.keys(mapa).map(function(k){return mapa[k];});
+    if(!C.rows.length)throw new Error('Não achei materiais no arquivo.');
+    if(ign)C.avisos.push(ign+' linha(s) ignorada(s) (sem código de material ou sem depósito).');
+    if(rep)C.avisos.push(rep+' material(is) repetido(s) no arquivo com endereços diferentes: ficou o primeiro.');
+  }catch(e){C={erro:errMsg(e)};}
+  DV.carga=C;go('dep');
+}
+/* leitura do arquivo do SAP: texto (UTF-16/UTF-8, tabulação), HTML/MHTML ou .xlsx */
+function normH(x){return String(x==null?'':x).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').replace(/\s+/g,' ').trim();}
+function achaCols(row){
+  var c={mat:-1,dep:-1,end:-1,desc:-1,centro:-1};
+  (row||[]).forEach(function(x,i){
+    var t=normH(x);if(!t)return;
+    if(c.mat<0&&(t==='material'||t==='matnr'||/^(n|no|num|numero|cod|codigo) ?(do )?material$/.test(t)))c.mat=i;
+    else if(c.dep<0&&(t==='deposito'||t==='dep'||t==='lgort'))c.dep=i;
+    else if(c.end<0&&(/endereco/.test(t)||/^posicao( no)?( deposito)?$/.test(t)||/^pos( no)? ?dep/.test(t)||t==='lgpbe'))c.end=i;
+    else if(c.desc<0&&/texto breve|descricao|denominacao/.test(t)&&!/deposito|centro/.test(t))c.desc=i;
+    else if(c.centro<0&&(t==='centro'||t==='werks'))c.centro=i;
+  });
+  return c;
+}
+function limpaMat(x){
+  var s=String(x==null?'':x).trim().replace(/^'+/,'');
+  if(/^\d+\.0+$/.test(s))s=s.replace(/\.0+$/,'');
+  else if(/^\d+(\.\d+)?E\+?\d+$/i.test(s))s=String(Math.round(Number(s)));
+  if(/^\d+$/.test(s))s=s.replace(/^0+(?=\d)/,'');
+  return /^[0-9A-Za-z][0-9A-Za-z\-_.\/]{1,39}$/.test(s)?s:'';
+}
+function extraiSap(t,nome){
+  var hi=-1,c=null;
+  for(var i=0;i<Math.min(t.length,300);i++){var cc=achaCols(t[i]);if(cc.mat>=0&&cc.end>=0){hi=i;c=cc;break;}}
+  if(hi<0)throw new Error('No arquivo '+nome+' não achei as colunas Material e Endereço.\nConfira se é a exportação da ZAFAB007 (Planilha eletrônica).');
+  var temBaad=false,rows=[],ign=0;
+  if(c.centro>=0)for(var j=hi+1;j<t.length;j++){if(normH((t[j]||[])[c.centro])==='baad'){temBaad=true;break;}}
+  for(var j=hi+1;j<t.length;j++){
+    var r=t[j]||[],bruto=String(r[c.mat]==null?'':r[c.mat]).trim(),m=limpaMat(bruto);
+    if(!m){if(bruto&&normH(bruto)!=='material'&&!/^[-=_|.\s]+$/.test(bruto))ign++;continue;}
+    if(temBaad&&normH(r[c.centro])!=='baad')continue;
+    var dep=c.dep>=0?String(r[c.dep]==null?'':r[c.dep]).trim().replace(/\.0+$/,''):'';
+    if(c.dep>=0&&!dep){ign++;continue;}
+    rows.push({mat:m,dep:dep,end:stdEnd(r[c.end]).slice(0,40),desc:c.desc>=0?String(r[c.desc]==null?'':r[c.desc]).trim().slice(0,80):''});
+  }
+  return {rows:rows,ign:ign,semDep:c.dep<0};
+}
+async function tabelaDoArquivo(buf){
+  var u=new Uint8Array(buf),txt;
+  if(u[0]===0x50&&u[1]===0x4B)return await lerXlsx(u);
+  if(u[0]===0xD0&&u[1]===0xCF&&u[2]===0x11&&u[3]===0xE0)throw new Error('Este arquivo é do Excel antigo (.xls binário). No SAP exporte como "Planilha eletrônica" ou, no Excel, salve como .xlsx.');
+  if(u[0]===0xFF&&u[1]===0xFE)txt=new TextDecoder('utf-16le').decode(u.subarray(2));
+  else if(u[0]===0xFE&&u[1]===0xFF)txt=new TextDecoder('utf-16be').decode(u.subarray(2));
+  else if(u.length>3&&u[1]===0&&u[3]===0)txt=new TextDecoder('utf-16le').decode(u);
+  else{try{txt=new TextDecoder('utf-8',{fatal:true}).decode(u);}catch(e){txt=new TextDecoder('windows-1252').decode(u);}}
+  if(txt.charCodeAt(0)===0xFEFF)txt=txt.slice(1);
+  if(/<table/i.test(txt)){if(/quoted-printable/i.test(txt))txt=decodeQP(txt);return tabelaHtml(txt);}
+  var L=txt.split(/\r\n|\n|\r/),sep=detectSep(L);
+  return L.map(function(l){return l.split(sep).map(function(x){return x.replace(/^"|"$/g,'').trim();});});
+}
+function detectSep(L){
+  var n={'\t':0,';':0,'|':0,',':0},k=0;
+  for(var i=0;i<L.length&&k<40;i++){var l=L[i];if(!l.trim())continue;k++;for(var s in n)n[s]+=l.split(s).length-1;}
+  if(n['\t']>=k)return '\t';
+  if(n['|']>=k*2)return '|';
+  if(n[';']>=k)return ';';
+  return n['\t']?'\t':(n[';']?';':(n['|']?'|':','));
+}
+function decodeQP(t){
+  t=t.replace(/=\r?\n/g,'');var b=[];
+  for(var i=0;i<t.length;i++){var ch=t.charCodeAt(i);if(ch===61&&/^[0-9A-Fa-f]{2}$/.test(t.substr(i+1,2))){b.push(parseInt(t.substr(i+1,2),16));i+=2;}else b.push(ch&255);}
+  var u=new Uint8Array(b);
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(u);}catch(e){return new TextDecoder('windows-1252').decode(u);}
+}
+function tabelaHtml(txt){
+  var i=txt.search(/<html|<table/i);if(i>0)txt=txt.slice(i);
+  var doc=new DOMParser().parseFromString(txt,'text/html'),best=null;
+  [].forEach.call(doc.querySelectorAll('table'),function(t){if(!best||t.rows.length>best.rows.length)best=t;});
+  if(!best)return [];
+  return [].map.call(best.rows,function(tr){return [].map.call(tr.cells,function(td){return td.textContent.replace(/ /g,' ').trim();});});
+}
+async function lerXlsx(u){
+  var dv=new DataView(u.buffer,u.byteOffset,u.byteLength),e=-1,files={};
+  for(var i=u.length-22;i>=Math.max(0,u.length-70000);i--){if(dv.getUint32(i,true)===0x06054b50){e=i;break;}}
+  if(e<0)throw new Error('Arquivo .xlsx inválido.');
+  var n=dv.getUint16(e+10,true),off=dv.getUint32(e+16,true),td=new TextDecoder();
+  for(var k=0;k<n;k++){
+    if(dv.getUint32(off,true)!==0x02014b50)break;
+    var fl=dv.getUint16(off+28,true),xl=dv.getUint16(off+30,true),cl=dv.getUint16(off+32,true);
+    files[td.decode(u.subarray(off+46,off+46+fl))]={met:dv.getUint16(off+10,true),csz:dv.getUint32(off+20,true),lo:dv.getUint32(off+42,true)};
+    off+=46+fl+xl+cl;
+  }
+  async function ler(nome){
+    var f=files[nome];if(!f)return null;
+    var ini=f.lo+30+dv.getUint16(f.lo+26,true)+dv.getUint16(f.lo+28,true),dados=u.subarray(ini,ini+f.csz);
+    if(f.met===0)return td.decode(dados);
+    if(typeof DecompressionStream==='undefined')throw new Error('Este navegador não abre .xlsx. Use o arquivo do SAP direto (Planilha eletrônica).');
+    var out=await new Response(new Blob([dados]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+    return td.decode(out);
+  }
+  var P=new DOMParser(),ss=[],sx=await ler('xl/sharedStrings.xml');
+  if(sx)[].forEach.call(P.parseFromString(sx,'application/xml').getElementsByTagName('si'),function(si){ss.push([].map.call(si.getElementsByTagName('t'),function(x){return x.textContent;}).join(''));});
+  var abas=Object.keys(files).filter(function(x){return /^xl\/worksheets\/sheet\d+\.xml$/.test(x);}).sort(function(a,b){return parseInt(a.match(/\d+/)[0],10)-parseInt(b.match(/\d+/)[0],10);});
+  var wx=abas.length?await ler(abas[0]):null;
+  if(!wx)throw new Error('Não achei a planilha dentro do .xlsx.');
+  var linhas=[];
+  [].forEach.call(P.parseFromString(wx,'application/xml').getElementsByTagName('row'),function(row){
+    var arr=[];
+    [].forEach.call(row.getElementsByTagName('c'),function(c){
+      var m=String(c.getAttribute('r')||'').match(/^([A-Z]+)/),col=-1,t=c.getAttribute('t'),v=c.getElementsByTagName('v')[0],val='';
+      if(m){col=0;for(var i=0;i<m[1].length;i++)col=col*26+(m[1].charCodeAt(i)-64);col--;}
+      if(t==='s')val=ss[+(v&&v.textContent)]||'';
+      else if(t==='inlineStr')val=[].map.call(c.getElementsByTagName('t'),function(x){return x.textContent;}).join('');
+      else val=v?v.textContent:'';
+      arr[col<0?arr.length:col]=val;
+    });
+    for(var i=0;i<arr.length;i++)if(arr[i]===undefined)arr[i]='';
+    linhas.push(arr);
+  });
+  return linhas;
 }
 
 /* ---------- CADASTROS ---------- */
